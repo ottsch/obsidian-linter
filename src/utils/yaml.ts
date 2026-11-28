@@ -203,6 +203,11 @@ export function formatYamlArrayValue(value: string | string[], format: NormalArr
     }
   }
 
+  // a multi-line item (a block scalar or a continued plain scalar) is raw YAML that only parses on its own lines
+  if (value.some((item) => item.includes('\n'))) {
+    return convertStringArrayToMultilineArray(value);
+  }
+
   // handle the values that are present based on the format of the array
   /* eslint-disable no-fallthrough -- we are falling through here because it makes the most sense for the cases below */
   switch (format) {
@@ -319,6 +324,15 @@ export function splitValueIfSingleOrMultilineArray(value: string): null | string
   if (value.includes('\n')) {
     let arrayItems = value.split(/[ \t]*\n[ \t]*-[ \t]*/);
     arrayItems.splice(0, 1);
+
+    // multi-line arrays are written at a two-space indent; move continuation lines with their dash so
+    // block scalars, including ones with an explicit indentation indicator, keep their value
+    const shift = 2 - (value.match(/\n( *)-/)?.[1].length ?? 2);
+    if (shift > 0) {
+      arrayItems = arrayItems.map((item) => item.replace(/\n(?=[^\n])/g, '\n' + ' '.repeat(shift)));
+    } else if (shift < 0) {
+      arrayItems = arrayItems.map((item) => item.replace(new RegExp(`\n {0,${-shift}}`, 'g'), '\n'));
+    }
 
     arrayItems = arrayItems.filter((el: string) => {
       return el != '';
