@@ -1,7 +1,7 @@
 import {getTextInLanguage} from '../lang/helpers';
 import {escapeDollarSigns, yamlRegex} from './regex';
 import {isNumeric} from './strings';
-import {parse, parseDocument, Document, stringify, CST, YAMLMap, isMap, isNode, isScalar} from 'yaml';
+import {parse, parseDocument, Document, stringify, CST, YAMLMap, isMap} from 'yaml';
 import {YamlNode} from '../typings/yaml';
 
 export const OBSIDIAN_TAG_KEY_SINGULAR = 'tag';
@@ -47,59 +47,78 @@ export function formatYAML(text: string, func: (text: string) => string): string
   return text;
 }
 
+// String.trim would also drop characters YAML counts as content, such as a no-break space.
+function trimYamlWhitespace(value: string): string {
+  return value.replace(/^[ \t\n]+|[ \t\n]+$/g, '');
+}
+
 /**
  * Writes frontmatter that is a flow mapping (`{}` or `{tags: [x]}`) as block YAML, because rules
- * insert and move keys line by line, which breaks a flow mapping. Keys and values keep their source
- * text, since serializing them again would round large integers and rewrite `{{template}}` values.
- * Anything else is left alone: invalid YAML, a bare `{{template}}`, or a non-empty mapping with
- * comments, anchors or tags between its keys and values.
+ * insert and move keys line by line, which breaks a flow mapping. It is built from source tokens,
+ * since serializing the values again would round large integers and rewrite `{{template}}` values.
+ * Invalid YAML and mappings with keys a block line cannot hold, such as a bare `{{template}}`, are left alone.
  * @param {string} text - The text to process
  * @return {string} The text with block frontmatter
  */
 export function expandFlowFrontmatter(text: string): string {
   const source = getYAMLText(text);
-  if (!source?.trimStart().startsWith('{')) {
+  if (!source?.includes('{')) {
     return text;
   }
 
-  const doc = parseDocument(source);
-  if (doc.errors.length > 0 || !isMap(doc.contents)) {
+  const doc = parseDocument(source, {keepSourceTokens: true});
+  const map = doc.contents;
+  if (doc.errors.length > 0 || !isMap(map) || !map.flow || map.anchor || map.tag) {
     return text;
   }
 
-  const [start, end] = doc.contents.range;
-  const lines: string[] = [source.slice(0, start)];
-  let position = start + 1;
-  let skipped = '';
-  const take = (node: unknown): string => {
-    if (!isNode(node)) {
-      return '';
+  const lines = [source.slice(0, map.range[0])];
+  // Collects the anchor and tag for the next key or value. Comments get their own line, above the entry
+  // they trail, because the rules that rewrite arrays and tags break on a comment at the end of the line.
+  const takeProperties = (tokens: CST.SourceToken[], followsEntry: boolean): string => {
+    let properties = '';
+    for (const token of tokens) {
+      if (token.type === 'newline') {
+        followsEntry = false;
+      } else if (token.type === 'comment' && followsEntry) {
+        lines.splice(-1, 0, token.source);
+      } else if (token.type === 'comment') {
+        lines.push(token.source);
+      } else if (token.type === 'anchor' || token.type === 'tag') {
+        properties += `${token.source} `;
+      }
     }
 
-    skipped += source.slice(position, node.range[0]);
-    position = node.range[1];
-    return source.slice(node.range[0], node.range[1]);
+    return properties;
   };
 
-  for (const {key, value} of doc.contents.items) {
-    const keyText = take(key);
-    if (!isScalar(key) || keyText === '' || keyText.includes('\n')) {
+  let followsEntry = false;
+  for (const {start, key, sep, value} of (map.srcToken as CST.FlowCollection).items) {
+    const keyProperties = takeProperties(start, followsEntry);
+    if (!key && !sep && !value) {
+      continue; // only comments or whitespace
+    }
+
+    const keyText = key ? trimYamlWhitespace(CST.stringify(key)) : '';
+    if (!CST.isScalar(key) || key.type === 'alias' || keyText.includes('\n') ||
+      keyProperties.length + keyText.length > 1024) { // YAML's limit for a key without `?`
       return text;
     }
 
+    const valueProperties = takeProperties(sep ?? [], false);
+    // a comment after a value belongs to the value's token, for a collection after its closing bracket
+    const endTokens = value && 'end' in value ? value.end ?? [] : [];
+    const valueEnd = endTokens.slice(endTokens.findIndex((token) => token.type === 'flow-seq-end' || token.type === 'flow-map-end') + 1);
+    const valueText = value ? CST.stringify(value) : '';
+    const valueSource = valueText.slice(0, valueText.length - valueEnd.map((token) => token.source).join('').length);
     // continuation lines have to be indented deeper than the key
-    lines.push(`${keyText}: ${take(value).replace(/\n/g, '\n  ')}`);
+    lines.push(`${keyProperties}${keyText}: ${valueProperties}${trimYamlWhitespace(valueSource).replace(/\n/g, '\n  ')}`);
+    takeProperties(valueEnd, true);
+    followsEntry = !valueEnd.some((token) => token.type === 'newline');
   }
 
-  const rest = source.slice(position, end - 1);
-  if (doc.contents.items.length === 0) {
-    lines.push(rest);
-  } else if (/[^\s,:]/.test(skipped + rest)) {
-    return text;
-  }
-
-  lines.push(source.slice(end));
-  const block = lines.map((line) => line.trim()).filter((line) => line !== '').join('\n');
+  lines.push(source.slice(map.range[1]));
+  const block = lines.map(trimYamlWhitespace).filter((line) => line !== '').join('\n');
   return formatYAML(text, () => block === '' ? '---\n---' : `---\n${block}\n---`);
 }
 

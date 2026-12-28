@@ -5,7 +5,7 @@ import {lint, normalizeSettings} from '../src/headless';
 import {rules} from '../src/rules';
 import {DEFAULT_SETTINGS, LinterSettings} from '../src/settings-data';
 import {RulesRunner} from '../src/rules-runner';
-import {expandFlowFrontmatter} from '../src/utils/yaml';
+import {expandFlowFrontmatter, loadYAML} from '../src/utils/yaml';
 
 function settingsWithOnly(ruleAlias: string): LinterSettings {
   const settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as LinterSettings;
@@ -137,7 +137,7 @@ describe('flow-mapping frontmatter', () => {
     expect(lintFixture(once, settings())).toBe(once);
   });
 
-  test.each(['{{frontmatter}}', '{a: 1', '{}\ncreated: 2026-09-21', '{a: 1, # one\n b: 2}', '{a: &x 1}'])('is left alone when it is not a plain mapping: %s', (frontmatter) => {
+  test.each(['{{frontmatter}}', '{a: 1', '{}\ncreated: 2026-09-21', '{[a]: 1}', `{? ${'k'.repeat(1025)} : 1}`])('is left alone when it is not a plain mapping: %s', (frontmatter) => {
     const text = `---\n${frontmatter}\n---\n\n# A\n`;
 
     expect(expandFlowFrontmatter(text)).toBe(text);
@@ -151,8 +151,35 @@ describe('flow-mapping frontmatter', () => {
     ['{title: *missing}', 'title: *missing'],
     ['{"a":1, b, c: }', '"a": 1\nb:\nc:'],
     ['{a: {\n  b: 1\n}, c: 2} # note', 'a: {\n    b: 1\n  }\nc: 2\n# note'],
+    ['{a: 1, # one\n  # two\n  b: 2 # three\n  # four\n}', '# one\na: 1\n# two\n# three\nb: 2\n# four'],
+    ['{ # first\n  a: # why\n    1\n}', '# first\n# why\na: 1'],
+    ['{a: &x 1, b: *x, &k c: !!str 2, !<tag:yaml.org,2002:str> d: 3}', 'a: &x 1\nb: *x\n&k c: !!str 2\n!<tag:yaml.org,2002:str> d: 3'],
+    ['{? a : "x # y", url: https://a.b/#c}', 'a: "x # y"\nurl: https://a.b/#c'],
+    ['{a: [1, # one\n  2], b: 3} # end', 'a: [1, # one\n    2]\nb: 3\n# end'],
+    ['{a: [1] # one\n  # two\n  , b, # three\n c: 3}', '# one\na: [1]\n# two\n# three\nb:\nc: 3'],
+    ['{"a" : "x\n\n  y"}', '"a": "x\n  \n    y"'],
+    ['{name\u00a0: 1, name: \u00a02\u00a0}', 'name\u00a0: 1\nname: \u00a02\u00a0'],
+    ['# top\n{a: 1}\n# bottom', '# top\na: 1\n# bottom'],
   ])('keeps the source text of comments and values: %s', (frontmatter, expected) => {
-    expect(expandFlowFrontmatter(`---\n${frontmatter}\n---\n`)).toBe(`---\n${expected}\n---\n`);
+    const once = expandFlowFrontmatter(`---\n${frontmatter}\n---\n`);
+
+    expect(once).toBe(`---\n${expected}\n---\n`);
+    expect(expandFlowFrontmatter(once)).toBe(once);
+    if (!frontmatter.includes('*missing') && !frontmatter.includes('{{')) {
+      expect(loadYAML(expected)).toEqual(loadYAML(frontmatter));
+    }
+  });
+
+  test('keeps comments away from the rules that rewrite array lines', () => {
+    const arrayRules = settingsWithRules({
+      'format-tags-in-yaml': {enabled: true},
+      'dedupe-yaml-array-values': {enabled: true},
+      'format-yaml-array': {enabled: true, 'default-array-style': 'multi-line'},
+    });
+    const once = lintFixture('---\n{tags: [x], # one\n aliases: [y], # two\n other: [p, q] # three\n}\n---\n', arrayRules);
+
+    expect(once).toBe('---\n# one\ntags: [x]\n# two\naliases: [y]\n# three\nother:\n  - p\n  - q\n---\n');
+    expect(lintFixture(once, arrayRules)).toBe(once);
   });
 
   test('is left alone when no YAML rule is enabled', () => {
