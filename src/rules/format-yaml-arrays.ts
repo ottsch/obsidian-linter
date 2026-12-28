@@ -6,7 +6,7 @@ import {convertAliasValueToStringOrStringArray,
   formatYAML,
   formatYamlArrayValue,
   getYamlSectionValue,
-  loadYAML,
+  loadYAMLForArrayRules,
   NormalArrayFormats,
   OBSIDIAN_ALIASES_KEYS,
   OBSIDIAN_TAG_KEYS,
@@ -48,7 +48,7 @@ export default class FormatYamlArray extends RuleBuilder<FormatYamlArrayOptions>
   }
   apply(text: string, options: FormatYamlArrayOptions): string {
     return formatYAML(text, (text: string) => {
-      const yaml = loadYAML(text.replace('---\n', '').replace('\n---', ''));
+      const yaml = loadYAMLForArrayRules(text);
       if (!yaml) {
         return text;
       }

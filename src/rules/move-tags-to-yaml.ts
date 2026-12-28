@@ -8,6 +8,8 @@ import {textReplacement} from '../utils/strings';
 import {applyNonOverlappingReplacements, getEditsBetween} from '../utils/text-edits';
 import {
   convertTagValueToStringOrStringArray,
+  getKeysWithComments,
+  getYAMLText,
   getYamlSectionValue,
   setYamlSection,
   splitValueIfSingleOrMultilineArray,
@@ -60,6 +62,12 @@ export default class MoveTagsToYaml extends RuleBuilder<MoveTagsToYamlOptions> {
     const tags = tagMatches.map((match) => match[2]);
 
     if (tags.length === 0) {
+      return text;
+    }
+
+    // the tags cannot be added without rewriting the key, so they stay in the body as well
+    const keysWithComments = getKeysWithComments(getYAMLText(text) ?? '');
+    if (OBSIDIAN_TAG_KEYS.some((key) => keysWithComments.has(key))) {
       return text;
     }
 

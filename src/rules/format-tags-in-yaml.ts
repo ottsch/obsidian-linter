@@ -23,7 +23,15 @@ export default class FormatTagsInYaml extends RuleBuilder<FormatTagsInYamlOption
       return text.replace(
           new RegExp(`^(${OBSIDIAN_TAG_KEY_PLURAL}|${OBSIDIAN_TAG_KEY_SINGULAR}):[ \\t]*(\\S.*|(?:(?:\\n *- \\S.*)|((?:\\n *- *))*|(\\n([ \\t]+[^\\n]*))*)*)\\n`, 'm'),
           function(tagsYAML) {
-            return tagsYAML.replaceAll('#', '');
+            // `# ` starts a comment, as does any `#` after a closing bracket, while `#tag` is a tag.
+            // In a list, a `#` after an item's value or at the start of a line is a comment as well.
+            const isList = /\n *- /.test(tagsYAML);
+            const commentStart = isList ? /^(\s*-\s+[^#\s].*?)\s+#|^\s*#|\s#(?:\s|$)/ : /\s#(?:\s|$)|\]\s+#/;
+            return tagsYAML.split('\n').map((line) => {
+              const comment = line.match(commentStart);
+              const tags = comment ? line.substring(0, comment.index + (comment[1]?.length ?? 0)) : line;
+              return tags.replaceAll('#', '') + line.substring(tags.length);
+            }).join('\n');
           },
       );
     });

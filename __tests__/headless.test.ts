@@ -5,7 +5,7 @@ import {lint, normalizeSettings} from '../src/headless';
 import {rules} from '../src/rules';
 import {DEFAULT_SETTINGS, LinterSettings} from '../src/settings-data';
 import {RulesRunner} from '../src/rules-runner';
-import {expandFlowFrontmatter, loadYAML} from '../src/utils/yaml';
+import {expandFlowFrontmatter, getYAMLText, loadYAML} from '../src/utils/yaml';
 
 function settingsWithOnly(ruleAlias: string): LinterSettings {
   const settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as LinterSettings;
@@ -199,5 +199,41 @@ describe('flow-mapping frontmatter', () => {
     });
 
     expect(output).toBe(`---\n${stamps}---\n`);
+  });
+});
+
+describe('comments in frontmatter arrays', () => {
+  const commented = [
+    'aliases: [x, x] # why',
+    'aliases:\n  - x # why\n  - x',
+    'aliases:\n  - x\n# why\n  - x',
+    'aliases: # why\n  - x\n  - x',
+    'aliases: [x, # why\n  x]',
+    'aliases: x, x # why',
+    'tags: [x, x] # why #1',
+    'tags:\n  - x # why\n  - x',
+    'other: [x, x] # why',
+  ];
+  const lintWith = (rule: string, text: string) => lintFixture(text, settingsWithRules({'format-tags-in-yaml': {enabled: true}, [rule]: {enabled: true}}));
+
+  test.each(['dedupe-yaml-array-values', 'sort-yaml-array-values', 'format-yaml-array', 'move-tags-to-yaml', 'yaml-title-alias'].flatMap((rule) =>
+    commented.map((frontmatter) => [rule, frontmatter])))('%s keeps %s', (rule, frontmatter) => {
+    expect(rules.some(({alias}) => alias === rule)).toBe(true);
+    const once = lintWith(rule, `---\n${frontmatter}\n---\n\nBody #new\n`);
+
+    expect(once).toContain(`${frontmatter}\n`);
+    expect(() => loadYAML(getYAMLText(once))).not.toThrow();
+    expect(lintWith(rule, once)).toBe(once);
+  });
+
+  test('other arrays are still rewritten, also when a comment for the next key follows', () => {
+    expect(lintWith('dedupe-yaml-array-values', '---\naliases: [x, x] # why\nother: [z, z]\nmore:\n  - "a # b"\n  - "a # b"\n# about url\nurl: https://a.b/#c\n---\n'))
+        .toBe('---\naliases: [x, x] # why\nother: [z]\nmore:\n  - "a # b"\n# about url\nurl: https://a.b/#c\n---\n');
+  });
+
+  test('tag hashes are still removed next to a comment', () => {
+    expect(lintFixture('---\ntags: [#a, #b] # c #1\n---\n', settingsWithOnly('format-tags-in-yaml'))).toBe('---\ntags: [a, b] # c #1\n---\n');
+    expect(lintFixture('---\ntags:\n  - #a # c\n  # d\n  - b\n---\n', settingsWithOnly('format-tags-in-yaml'))).toBe('---\ntags:\n  - a # c\n  # d\n  - b\n---\n');
+    expect(lintFixture('---\ntags:\n  - x #why\n  #d\n  - "#a" #e\n  - #b\n---\n', settingsWithOnly('format-tags-in-yaml'))).toBe('---\ntags:\n  - x #why\n  #d\n  - "a" #e\n  - b\n---\n');
   });
 });

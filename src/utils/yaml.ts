@@ -177,6 +177,63 @@ export function loadYAML(yaml_text: string): null | object {
   return parsed_yaml;
 }
 
+/**
+ * Gets the top-level keys whose value has a comment in it or after it on the same line. The array
+ * helpers below split values as text, so they would make such a comment part of an item.
+ * @param {string} yaml - The YAML without its `---` lines
+ * @return {Set<string>} The keys to leave as they are written
+ */
+export function getKeysWithComments(yaml: string): Set<string> {
+  const keys = new Set<string>();
+  const map = yaml.includes('#') ? parseDocument(yaml, {keepSourceTokens: true}).contents : null;
+  if (!isMap(map)) {
+    return keys;
+  }
+
+  for (const {key, srcToken} of map.items) {
+    const comments: number[] = [];
+    let contentEnd = 0;
+    const visit = (token: unknown): void => {
+      if (Array.isArray(token)) {
+        token.forEach(visit);
+      } else if (token && typeof token === 'object') {
+        const {type, offset, source, ...children} = token as CST.SourceToken;
+        if (type === 'comment') {
+          comments.push(offset);
+        } else if (source?.trim()) {
+          contentEnd = Math.max(contentEnd, offset + source.length);
+        }
+
+        Object.values(children).forEach(visit);
+      }
+    };
+    visit([srcToken?.sep, srcToken?.value]);
+
+    // an unindented comment line below the value is about the next key
+    if (comments.some((offset) => offset < contentEnd || yaml[offset - 1] !== '\n')) {
+      keys.add(String(key));
+    }
+  }
+
+  return keys;
+}
+
+/**
+ * Loads the YAML for a rule that rewrites arrays, without the keys that have to stay as written.
+ * @param {string} text - The YAML with its `---` lines
+ * @return {null | object} The values the rule may rewrite
+ */
+export function loadYAMLForArrayRules(text: string): null | object {
+  const yamlText = text.replace('---\n', '').replace('\n---', '');
+  const yaml = loadYAML(yamlText);
+  if (!yaml) {
+    return yaml;
+  }
+
+  const keysWithComments = getKeysWithComments(yamlText);
+  return Object.fromEntries(Object.entries(yaml).filter(([key]) => !keysWithComments.has(key)));
+}
+
 export function parseYAML(yaml_text: string): null | Document {
   if (yaml_text == null) {
     return null;
