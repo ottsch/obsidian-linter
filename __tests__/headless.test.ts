@@ -1,8 +1,11 @@
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
+import moment from 'moment';
 import {lint, normalizeSettings} from '../src/headless';
 import {rules} from '../src/rules';
 import {DEFAULT_SETTINGS, LinterSettings} from '../src/settings-data';
+import {RulesRunner} from '../src/rules-runner';
+import {expandFlowFrontmatter} from '../src/utils/yaml';
 
 function settingsWithOnly(ruleAlias: string): LinterSettings {
   const settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as LinterSettings;
@@ -114,4 +117,60 @@ test('matches the representative fixture and is idempotent', () => {
 
   expect(once).toBe(readFileSync(expectedPath, 'utf8'));
   expect(lintFixture(once, settings)).toBe(once);
+});
+
+describe('flow-mapping frontmatter', () => {
+  const settings = () => settingsWithRules({
+    'yaml-timestamp': {enabled: true, 'date-created-key': 'created', 'date-modified-key': 'modified', 'format': 'YYYY-MM-DD'},
+    'yaml-key-sort': {enabled: true, 'yaml-sort-order-for-other-keys': 'Ascending Alphabetical'},
+  });
+  const stamps = 'created: 2026-09-21\nmodified: 2026-09-21\n';
+
+  test.each([
+    ['an empty mapping', '{}', stamps],
+    ['a populated mapping', '{tags: [x, "1:3"], alias: "a: b"}', `alias: "a: b"\n${stamps}tags: [x, "1:3"]\n`],
+    ['a multi-line mapping', '{\n  tags: [x],\n  nested: {a: 1}\n}', `${stamps}nested: {a: 1}\ntags: [x]\n`],
+  ])('is written as block YAML: %s', (_name, frontmatter, expected) => {
+    const once = lintFixture(`---\n${frontmatter}\n---\n\n# A\n`, settings());
+
+    expect(once).toBe(`---\n${expected}---\n\n# A\n`);
+    expect(lintFixture(once, settings())).toBe(once);
+  });
+
+  test.each(['{{frontmatter}}', '{a: 1', '{}\ncreated: 2026-09-21', '{a: 1, # one\n b: 2}', '{a: &x 1}'])('is left alone when it is not a plain mapping: %s', (frontmatter) => {
+    const text = `---\n${frontmatter}\n---\n\n# A\n`;
+
+    expect(expandFlowFrontmatter(text)).toBe(text);
+  });
+
+  test.each([
+    ['{} # note', '# note'],
+    ['{ # keep {}\n}', '# keep {}'],
+    ['{id: 9007199254740993}', 'id: 9007199254740993'],
+    ['{title: {{title}}}', 'title: {{title}}'],
+    ['{title: *missing}', 'title: *missing'],
+    ['{"a":1, b, c: }', '"a": 1\nb:\nc:'],
+    ['{a: {\n  b: 1\n}, c: 2} # note', 'a: {\n    b: 1\n  }\nc: 2\n# note'],
+  ])('keeps the source text of comments and values: %s', (frontmatter, expected) => {
+    expect(expandFlowFrontmatter(`---\n${frontmatter}\n---\n`)).toBe(`---\n${expected}\n---\n`);
+  });
+
+  test('is left alone when no YAML rule is enabled', () => {
+    const text = '---\n{tags: [x]}\n---\n\n# A\n';
+
+    expect(lintFixture(text, settingsWithOnly('line-break-at-document-end'))).toBe(text);
+  });
+
+  test('is expanded when only the timestamp is updated', () => {
+    const output = new RulesRunner().runYAMLTimestampByItself({
+      oldText: '---\n{}\n---\n',
+      fileInfo: {name: 'a', path: 'a.md', createdAtFormatted: '2026-09-21T10:00:00Z', modifiedAtFormatted: '2026-09-21T10:00:00Z'},
+      settings: settings(),
+      momentLocale: 'en',
+      getCurrentTime: () => moment('2026-09-21T10:00:00Z'),
+      defaultMisspellings: new Map(),
+    });
+
+    expect(output).toBe(`---\n${stamps}---\n`);
+  });
 });

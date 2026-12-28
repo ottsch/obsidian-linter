@@ -34,6 +34,7 @@ import TrailingSpaces from './rules/trailing-spaces';
 import { CustomAutoCorrectContent } from './settings-data';
 import AutoCorrectCommonMisspellings from './rules/auto-correct-common-misspellings';
 import {yamlRegex} from './utils/regex';
+import {expandFlowFrontmatter} from './utils/yaml';
 import AddBlankLineAfterYAML from './rules/add-blank-line-after-yaml';
 import ConsecutiveBlankLines from './rules/consecutive-blank-lines';
 
@@ -77,6 +78,11 @@ export class RulesRunner {
 
     const preRuleText = getTextInLanguage('logs.pre-rules');
     timingBegin(preRuleText);
+    const editsYaml = rules.some((rule) => rule.type === RuleType.YAML && !this.disabledRules.includes(rule.alias) &&
+      (rule.getOptions(runOptions.settings) as Record<string, unknown>)[rule.enabledOptionName()]);
+    if (editsYaml) {
+      runOptions.oldText = expandFlowFrontmatter(originalText);
+    }
     let newText = this.runBeforeRegularRules(runOptions);
     timingEnd(preRuleText);
 
@@ -378,10 +384,8 @@ export class RulesRunner {
   }
 
   runYAMLTimestampByItself(runOptions: RunLinterRulesOptions): string {
-    let newText = runOptions.oldText;
-
     const currentTime = runOptions.getCurrentTime();
-    [newText] = YamlTimestamp.applyIfEnabled(newText, runOptions.settings, this.disabledRules, {
+    const [newText, isEnabled] = YamlTimestamp.applyIfEnabled(expandFlowFrontmatter(runOptions.oldText), runOptions.settings, this.disabledRules, {
       fileCreatedTime: runOptions.fileInfo.createdAtFormatted,
       fileModifiedTime: runOptions.fileInfo.modifiedAtFormatted,
       currentTime: currentTime,
@@ -389,7 +393,7 @@ export class RulesRunner {
       locale: runOptions.momentLocale,
     });
 
-    return newText;
+    return isEnabled ? newText : runOptions.oldText;
   }
 }
 

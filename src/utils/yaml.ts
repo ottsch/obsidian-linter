@@ -1,7 +1,7 @@
 import {getTextInLanguage} from '../lang/helpers';
 import {escapeDollarSigns, yamlRegex} from './regex';
 import {isNumeric} from './strings';
-import {parse, parseDocument, Document, stringify, CST, YAMLMap} from 'yaml';
+import {parse, parseDocument, Document, stringify, CST, YAMLMap, isMap, isNode, isScalar} from 'yaml';
 import {YamlNode} from '../typings/yaml';
 
 export const OBSIDIAN_TAG_KEY_SINGULAR = 'tag';
@@ -45,6 +45,62 @@ export function formatYAML(text: string, func: (text: string) => string): string
   text = text.replace(oldYaml, escapeDollarSigns(newYaml));
 
   return text;
+}
+
+/**
+ * Writes frontmatter that is a flow mapping (`{}` or `{tags: [x]}`) as block YAML, because rules
+ * insert and move keys line by line, which breaks a flow mapping. Keys and values keep their source
+ * text, since serializing them again would round large integers and rewrite `{{template}}` values.
+ * Anything else is left alone: invalid YAML, a bare `{{template}}`, or a non-empty mapping with
+ * comments, anchors or tags between its keys and values.
+ * @param {string} text - The text to process
+ * @return {string} The text with block frontmatter
+ */
+export function expandFlowFrontmatter(text: string): string {
+  const source = getYAMLText(text);
+  if (!source?.trimStart().startsWith('{')) {
+    return text;
+  }
+
+  const doc = parseDocument(source);
+  if (doc.errors.length > 0 || !isMap(doc.contents)) {
+    return text;
+  }
+
+  const [start, end] = doc.contents.range;
+  const lines: string[] = [source.slice(0, start)];
+  let position = start + 1;
+  let skipped = '';
+  const take = (node: unknown): string => {
+    if (!isNode(node)) {
+      return '';
+    }
+
+    skipped += source.slice(position, node.range[0]);
+    position = node.range[1];
+    return source.slice(node.range[0], node.range[1]);
+  };
+
+  for (const {key, value} of doc.contents.items) {
+    const keyText = take(key);
+    if (!isScalar(key) || keyText === '' || keyText.includes('\n')) {
+      return text;
+    }
+
+    // continuation lines have to be indented deeper than the key
+    lines.push(`${keyText}: ${take(value).replace(/\n/g, '\n  ')}`);
+  }
+
+  const rest = source.slice(position, end - 1);
+  if (doc.contents.items.length === 0) {
+    lines.push(rest);
+  } else if (/[^\s,:]/.test(skipped + rest)) {
+    return text;
+  }
+
+  lines.push(source.slice(end));
+  const block = lines.map((line) => line.trim()).filter((line) => line !== '').join('\n');
+  return formatYAML(text, () => block === '' ? '---\n---' : `---\n${block}\n---`);
 }
 
 function getYamlSectionRegExp(rawKey: string, allowNestedKey: boolean = true): RegExp {
